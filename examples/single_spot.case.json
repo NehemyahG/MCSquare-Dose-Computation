@@ -1,0 +1,7 @@
+{
+  "input": {"ct": "../data/water_phantom/CT", "ct_format": "dicom", "plan": "single_spot.plan.json", "plan_format": "manual"},
+  "beam_model": "../machine/BDL.txt",
+  "scanner": "../machine/Scanner",
+  "simulation": {"primaries": 1000000, "uncertainty_percent": 0.0, "scoring_spacing_mm": [2,2,2]},
+  "output": {"directory": "../runs/single_spot_001", "export_rt_dose": false}
+}

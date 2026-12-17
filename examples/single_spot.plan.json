@@ -1,0 +1,4 @@
+{
+  "fractions": 1,
+  "beams": [{"name": "Beam1", "gantry_deg": 0, "couch_deg": 0, "isocenter_lps_mm": "ct_center", "layers": [{"energy_mev": 150, "spots": [[0, 0, 1.0]]}]}]
+}

@@ -1,0 +1,36 @@
+{
+  "input": {
+    "ct": "../data/water_phantom/CT",
+    "ct_format": "dicom",
+    "ct_series_uid": null,
+    "plan": "../data/water_phantom/RP.dcm",
+    "plan_format": "dicom",
+    "rtstruct": null,
+    "overwrite_outside_roi": null
+  },
+  "beam_model": "../machine/BDL.txt",
+  "scanner": "../machine/Scanner",
+  "materials": null,
+  "engine_executable": null,
+  "simulation": {
+    "primaries": 10000000,
+    "uncertainty_percent": 0.0,
+    "scoring_spacing_mm": [
+      2,
+      2,
+      2
+    ],
+    "threads": 0,
+    "seed": 0,
+    "dose_to_water": "OnlineSPR",
+    "dose_scope": "course",
+    "compute_let": false
+  },
+  "output": {
+    "directory": "../runs/water_phantom_001",
+    "export_rt_dose": true,
+    "output_name": "Dose_Water_Phantom",
+    "let_output_name": null
+  },
+  "name": "Water_Phantom_Test"
+}
