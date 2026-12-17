@@ -1,0 +1,21 @@
+# Private machine calibration, DICOM and research outputs
+/data/
+/machine/
+/runs/
+*.dcm
+*.DCM
+*.mhd
+*.raw
+*.npy
+*.npz
+*.case.local.json
+*.local.py
+*.log
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/

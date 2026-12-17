@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcsquare-dose-computation"
+version = "0.3.0"
+description = "Headless OpenTPS MCsquare dose computation for proton phantom research"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pydicom>=2.4,<4"]
+
+[project.optional-dependencies]
+engine = ["opentps-core==3.0.1"]
+test = ["pytest>=7"]
+
+[project.scripts]
+flashmc = "flashmc.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
