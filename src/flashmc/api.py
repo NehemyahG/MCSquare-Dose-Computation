@@ -30,7 +30,12 @@ class MCsquareSimulation:
         overwrite_outside_roi: Exact ROI name; None leaves CT unchanged.
         materials_path: Optional custom MCsquare material library directory.
         executable_path: Optional compatible MCsquare executable.
-        export_rt_dose: None means export for DICOM plans only; False disables it.
+        export_rt_dose: None exports for DICOM plans in strict mode; False
+            disables it. In synthetic-phantom exception mode the default is
+            False; linked RT Dose cannot be exported if PatientID is inconsistent.
+        allow_phantom_patient_id_mismatch: False by default. Only set True for
+            a verified matching synthetic research phantom. FrameOfReferenceUID
+            and StudyInstanceUID must still match; no DICOM inputs are modified.
         settings: Optional existing DoseSettings object.
 
     Relative paths are anchored to the working directory at construction.
@@ -42,7 +47,8 @@ class MCsquareSimulation:
                  name=None, output_name=None, let_output_name=None,
                  ct_format='dicom', plan_format='dicom', ct_series_uid=None,
                  rtstruct_path=None, overwrite_outside_roi=None, materials_path=None,
-                 executable_path=None, export_rt_dose=None, settings=None):
+                 executable_path=None, export_rt_dose=None, settings=None,
+                 allow_phantom_patient_id_mismatch=False):
         self._base = Path.cwd().resolve()
         self.ct_path = ct_path
         self.plan_path = plan_path
@@ -61,6 +67,9 @@ class MCsquareSimulation:
         self.materials_path = materials_path
         self.executable_path = executable_path
         self.export_rt_dose = export_rt_dose
+        if not isinstance(allow_phantom_patient_id_mismatch, bool):
+            raise ValueError('allow_phantom_patient_id_mismatch must be Boolean')
+        self.allow_phantom_patient_id_mismatch = allow_phantom_patient_id_mismatch
         if settings is not None and not isinstance(settings, DoseSettings):
             raise TypeError('settings must be a DoseSettings object')
         self.settings = settings if settings is not None else DoseSettings()
@@ -86,13 +95,17 @@ class MCsquareSimulation:
 
     def _case(self):
         """Build the same configuration used by the command-line JSON runner."""
-        export = self.plan_format == 'dicom' if self.export_rt_dose is None else self.export_rt_dose
+        # Default to safe non-DICOM exports when the phantom exception is on.
+        export = self.export_rt_dose
+        if export is None:
+            export = self.plan_format == 'dicom' and not self.allow_phantom_patient_id_mismatch
         return {
             'name': self.name,
             'input': {
                 'ct': self._path(self.ct_path),
                 'ct_format': self.ct_format,
                 'ct_series_uid': self.ct_series_uid,
+                'allow_phantom_patient_id_mismatch': self.allow_phantom_patient_id_mismatch,
                 'plan': self._path(self.plan_path),
                 'plan_format': self.plan_format,
                 'rtstruct': self._path(self.rtstruct_path),
