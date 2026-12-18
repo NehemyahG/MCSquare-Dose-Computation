@@ -1,5 +1,6 @@
 """DICOM preflight and native OpenTPS object loading (static PBS only)."""
 from pathlib import Path
+import logging
 import numpy as np
 from .geometry import Grid, AXIAL
 
@@ -63,14 +64,74 @@ def _angle_diff(a,b):
     return abs((float(a)-float(b)+180)%360-180)
 
 
-def plan_header(path, ct_header):
+def dicom_identity_status(plan_header, ct_header):
+    """Compare identity tags without recording or printing patient identifiers.
+
+    A blank value is never a match, even if both datasets have blank values.
+    Study and frame UIDs are compared exactly; changing identifiers does not
+    establish geometric registration.
+    """
+    def tag_value(ds, key):
+        value = getattr(ds, key, None)
+        if value is None or not str(value).strip():
+            return None
+        return str(value)
+
+    status = {}
+    for key in ('FrameOfReferenceUID', 'StudyInstanceUID', 'PatientID'):
+        ct_value = tag_value(ct_header, key)
+        plan_value = tag_value(plan_header, key)
+        if ct_value is None and plan_value is None:
+            status[key] = 'missing in both'
+        elif ct_value is None:
+            status[key] = 'missing in CT'
+        elif plan_value is None:
+            status[key] = 'missing in RT Ion Plan'
+        else:
+            status[key] = 'match' if ct_value == plan_value else 'mismatch'
+    return status
+
+
+def validate_plan_identity(plan_header, ct_header, *,
+                           allow_phantom_patient_id_mismatch=False):
+    """Strictly validate identity unless explicitly confirmed synthetic phantom.
+
+    The opt-in is an attestation by the researcher that both datasets represent
+    the same synthetic phantom. It does not establish geometric registration
+    and never permits a missing or different study/frame UID.
+    """
+    if not isinstance(allow_phantom_patient_id_mismatch, bool):
+        raise ValueError('allow_phantom_patient_id_mismatch must be Boolean')
+    status = dicom_identity_status(plan_header, ct_header)
+    summary = '; '.join(f'{key}={state}' for key, state in status.items())
+    if any(status[key] != 'match' for key in ('FrameOfReferenceUID', 'StudyInstanceUID')):
+        raise ValueError(
+            'CT and RT Ion Plan frame/study validation failed: ' + summary +
+            '. Export the correctly registered CT and RT Ion Plan together.'
+        )
+    if status['PatientID'] != 'match':
+        if not allow_phantom_patient_id_mismatch:
+            raise ValueError(
+                'CT and RT Ion Plan PatientID must match: ' + summary +
+                '. For a verified matching SYNTHETIC phantom only, set '
+                'allow_phantom_patient_id_mismatch=True and export_rt_dose=False. '
+                'Otherwise export the matching CT and RT Ion Plan.'
+            )
+        logging.getLogger(__name__).warning(
+            'SYNTHETIC PHANTOM ONLY: PatientID validation exception (%s). '
+            'Study and frame UIDs match; physical alignment still requires '
+            'independent verification. Linked RT Dose export is prohibited '
+            'while identity is inconsistent.', status['PatientID'])
+    return status
+
+
+def plan_header(path, ct_header, *, allow_phantom_patient_id_mismatch=False):
     import pydicom
     ds = pydicom.dcmread(path, stop_before_pixels=True)
     if str(ds.SOPClassUID) != ION_UID:
         raise ValueError('Provide RT Ion Plan (RP), not RT Dose (RD) or photon RT Plan')
-    for key in ('FrameOfReferenceUID','StudyInstanceUID','PatientID'):
-        if not str(getattr(ds,key,'')) or str(getattr(ds,key,'')) != str(getattr(ct_header,key,'')):
-            raise ValueError(f'CT and RT Ion Plan {key} must match')
+    validate_plan_identity(ds, ct_header,
+                           allow_phantom_patient_id_mismatch=allow_phantom_patient_id_mismatch)
     for setup in getattr(ds,'PatientSetupSequence',[]):
         if getattr(setup,'PatientPosition','HFS') not in ('HFS',''):
             raise ValueError('Only HFS treatment geometry is supported')

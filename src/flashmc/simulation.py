@@ -8,7 +8,7 @@ import numpy as np
 from .settings import DoseSettings, integer, number
 from .geometry import Grid, Volume, read_mhd, write_mhd
 from .backend import load_engine, make_calculator, image_grid, dose_volume, check_plan_model
-from .inputs import ct_headers, plan_header, match_imported_plan, load_roi
+from .inputs import ct_headers, plan_header, match_imported_plan, load_roi, dicom_identity_status
 from .dicom_export import write_research_rt_dose
 from .outputs import ExportNames, validate_simulation_name
 
@@ -48,7 +48,7 @@ class DoseResult:
 def compute_objects(ct, plan, beam_model, calibration, *, output_dir, settings=None,
                     overwrite_outside_roi=None, executable=None, source_plan=None,
                     export_rt_dose=False, prepare_only=False, calculator_base=None,
-                    output_name=None, let_output_name=None, name=None):
+                    output_name=None, let_output_name=None, name=None, identity_validation=None):
     """Compute an already-loaded OpenTPS CT/plan; convenient for geometry sweeps.
 
     The caller is responsible for matching CT, plan and machine if passing objects.
@@ -65,6 +65,9 @@ def compute_objects(ct, plan, beam_model, calibration, *, output_dir, settings=N
     # Compute output names before loading the engine or creating any files.
     filenames=names.files(export_rt_dose=export_rt_dose, compute_let=settings.compute_let)
     root=Path(output_dir).expanduser().resolve()
+    if (export_rt_dose and identity_validation is not None and
+            identity_validation['status']['PatientID'] != 'match'):
+        raise ValueError('Linked RT Dose export requires matching PatientID; set export_rt_dose=False')
     if export_rt_dose and source_plan is None:
         raise ValueError('RT Dose export requires an original, matched RT Ion Plan')
     if source_plan is not None and str(getattr(ct,'frameOfReferenceUID',''))!=str(source_plan.FrameOfReferenceUID):
@@ -95,6 +98,9 @@ def compute_objects(ct, plan, beam_model, calibration, *, output_dir, settings=N
               'dose_units':'physical Gy','array_axis_order':'zyx',
               'frame_of_reference_uid':str(getattr(ct,'frameOfReferenceUID','')),
               'engine':str(executable) if executable else 'OpenTPS bundled MCsquare'}
+    if identity_validation is not None:
+        # Record only tag-match states, never the actual PatientID.
+        manifest['dicom_identity_validation'] = identity_validation
     _write_json(root/'run.json',manifest)
     try:
         if prepare_only:
@@ -206,7 +212,19 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     cfg=deepcopy(cfg)  # Never modify the caller's configuration.
     _keys(cfg,('name','input','beam_model','scanner','materials','simulation','output','engine_executable'),'case')
     inp=cfg['input']; out=cfg['output']; base=Path(base).resolve()
-    _keys(inp,('ct','ct_format','ct_series_uid','plan','plan_format','rtstruct','overwrite_outside_roi'),'input')
+    _keys(inp,('ct','ct_format','ct_series_uid','plan','plan_format','rtstruct',
+               'overwrite_outside_roi','allow_phantom_patient_id_mismatch'),'input')
+    allow_phantom_mismatch = inp.get('allow_phantom_patient_id_mismatch', False)
+    if not isinstance(allow_phantom_mismatch, bool):
+        raise ValueError('allow_phantom_patient_id_mismatch must be Boolean')
+    inp['allow_phantom_patient_id_mismatch'] = allow_phantom_mismatch
+    ct_format=inp.get('ct_format','dicom')
+    plan_format=inp.get('plan_format','dicom')
+    if allow_phantom_mismatch and (ct_format != 'dicom' or plan_format != 'dicom'):
+        raise ValueError('The synthetic phantom PatientID exception requires DICOM CT and RT Ion Plan')
+    export=out.get('export_rt_dose', plan_format=='dicom' and not allow_phantom_mismatch)
+    if not isinstance(export,bool):
+        raise ValueError('export_rt_dose must be Boolean')
     _keys(out,('directory','export_rt_dose','output_name','let_output_name'),'output')
     if output_name is not None:
         out['output_name']=output_name
@@ -232,10 +250,8 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     materials=_path(base,cfg['materials'],directory=True) if cfg.get('materials') else 'default'
     bdl=mc_io.readBDL(str(bdl_path),materialsPath=str(materials))
     calibration=read_scanner(str(scanner_path),materialsPath=str(materials))
-    ct_format=inp.get('ct_format','dicom')
-    plan_format=inp.get('plan_format','dicom')
     plan_path=_path(base,inp['plan'])
-    hdr=None; source_plan=None; roi=None; struct_path=None
+    hdr=None; source_plan=None; roi=None; struct_path=None; identity_validation=None
     if ct_format=='dicom':
         ct_path=_path(base,inp['ct'],directory=True)
         files,hdr,grid=ct_headers(ct_path,inp.get('ct_series_uid'))
@@ -254,7 +270,16 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     else:
         raise ValueError('ct_format must be dicom or mhd')
     if plan_format=='dicom':
-        source_plan,beams,refs=plan_header(plan_path,hdr)
+        source_plan,beams,refs=plan_header(
+            plan_path, hdr, allow_phantom_patient_id_mismatch=allow_phantom_mismatch)
+        status=dicom_identity_status(source_plan,hdr)
+        identity_validation={'allow_phantom_patient_id_mismatch':allow_phantom_mismatch,
+                             'status':status}
+        # A dose object linked to a plan with inconsistent patient identity
+        # is not safe for downstream import. Physical research arrays are OK.
+        if status['PatientID'] != 'match' and export:
+            raise ValueError('Linked RT Dose export blocked for inconsistent PatientID. '
+                             'Set export_rt_dose=False to generate MHD/RAW and NumPy dose.')
         plan=dicom_io.readDicomPlan(str(plan_path))
         match_imported_plan(plan,beams,refs,bdl)
         if int(plan.numberOfFractionsPlanned)!=int(source_plan.FractionGroupSequence[0].NumberOfFractionsPlanned):
@@ -273,15 +298,12 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     for path in (ct_path,scanner_path,materials):
         if isinstance(path,Path) and path.is_dir() and (dest==path or path in dest.parents):
             raise ValueError('Output directory must not be inside input CT/calibration/materials directories')
-    export=out.get('export_rt_dose',plan_format=='dicom')
-    if not isinstance(export,bool):
-        raise ValueError('export_rt_dose must be Boolean')
     exe=_path(base,cfg['engine_executable']) if cfg.get('engine_executable') else None
     result=compute_objects(ct,plan,bdl,calibration,output_dir=dest,settings=settings,
                            overwrite_outside_roi=roi,executable=exe,source_plan=source_plan,
                            export_rt_dose=export,prepare_only=prepare_only,calculator_base=backend,
                            output_name=out.get('output_name'),let_output_name=out.get('let_output_name'),
-                           name=cfg.get('name'))
+                           name=cfg.get('name'),identity_validation=identity_validation)
     # Save effective paths and options so the run can be reproduced later.
     # Absolute paths are intentional: case.json lives in a new directory.
     inp.update(ct=str(ct_path),plan=str(plan_path))

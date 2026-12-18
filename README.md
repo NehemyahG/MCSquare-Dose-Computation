@@ -85,6 +85,36 @@ The per-call overrides do not permanently change the object's defaults.
 The class uses the exact same underlying calculation path as the JSON runner.
 You can still use the JSON and CLI workflows described below.
 
+### Troubleshooting: CT and RT Ion Plan PatientID must match
+
+By default, the reader requires nonempty matching PatientID, StudyInstanceUID
+and FrameOfReferenceUID values. The diagnostic now reports which of these tags
+match, differ or are missing without logging the actual PatientID.
+
+For an independently verified **synthetic research phantom only**, if the
+CT and RT Ion Plan refer to the same phantom and are aligned, you can add
+the following keyword arguments to the existing `MCsquareSimulation(...)`
+call in your local example:
+
+```python
+allow_phantom_patient_id_mismatch=True,
+export_rt_dose=False,  # Replace the existing export_rt_dose=True line.
+```
+
+In a JSON case, add `"allow_phantom_patient_id_mismatch": true` inside
+`input`, and set `"export_rt_dose": false` inside `output`.
+The default remains strict. This exception never permits a mismatch or missing
+value in the study or frame UID, does not alter input DICOM files, and does
+not prove physical alignment. The tag-match results and explicit opt-in
+are recorded in `run.json`. Linked DICOM RT Dose export is blocked whenever
+PatientID is inconsistent; MHD/RAW and NumPy physical dose remain available.
+To export a linked RT Dose, use a correctly matched CT and plan with consistent
+identifiers. Do not use this exception for patients or clinical decisions.
+
+First use `PREPARE_ONLY = True` in your local example to inspect the generated
+native inputs. After checking geometry, MU, BDL and calibration, set it back to
+False to simulate.
+
 ## 1. Put files into local folders
 
 ```text

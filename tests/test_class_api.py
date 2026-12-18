@@ -99,9 +99,9 @@ class TestClassAPI(unittest.TestCase):
         self.plan = Plan([Beam([layer])])
         self.bdl = SimpleNamespace(nominalEnergy=np.array([100., 200.]),
                                    computeMU2Protons=lambda e: 1e8)
-        self.source = SimpleNamespace(FrameOfReferenceUID='1.2.3',
+        self.source = SimpleNamespace(FrameOfReferenceUID='1.2.3', StudyInstanceUID='1.2.8', PatientID='SYNTHETIC',
                          FractionGroupSequence=[SimpleNamespace(FractionGroupNumber=1, NumberOfFractionsPlanned=3)])
-        self.header = SimpleNamespace(SeriesInstanceUID='1.2.4')
+        self.header = SimpleNamespace(SeriesInstanceUID='1.2.4', FrameOfReferenceUID='1.2.3', StudyInstanceUID='1.2.8', PatientID='SYNTHETIC')
         self.dicom = SimpleNamespace(readDicomCT=Mock(return_value=self.ct),
                                      readDicomPlan=Mock(return_value=self.plan))
         self.mc_io = SimpleNamespace(readBDL=Mock(return_value=self.bdl))
@@ -110,10 +110,16 @@ class TestClassAPI(unittest.TestCase):
         def fake_dicom_export(path, *args):
             Path(path).write_bytes(b'MOCK ONLY - not actual DICOM')
 
+        from flashmc.inputs import validate_plan_identity
+        def fake_plan_header(path, header, *, allow_phantom_patient_id_mismatch=False):
+            validate_plan_identity(self.source, header,
+                allow_phantom_patient_id_mismatch=allow_phantom_patient_id_mismatch)
+            return self.source, [], {}
+
         patches = {
             'load_engine': Mock(return_value=(FakeCalculator, self.dicom, self.mc_io, self.read_scanner)),
             'ct_headers': Mock(return_value=(['custom CT filename.dcm'], self.header, image_grid(self.ct))),
-            'plan_header': Mock(return_value=(self.source, [], {})),
+            'plan_header': Mock(side_effect=fake_plan_header),
             'match_imported_plan': Mock(),
             'write_research_rt_dose': Mock(side_effect=fake_dicom_export),
             'version': Mock(return_value='3.0.1'),
@@ -227,6 +233,70 @@ class TestClassAPI(unittest.TestCase):
         loader.assert_called_once_with(self.sim.plan_path, self.ct)
         self.assertNotIn('rt_dose', result.files)
         self.assertTrue(result.files['dose_mhd'].is_file())
+
+    def test_mismatched_patient_id_rejected_by_default(self):
+        self.source.PatientID = 'SYNTHETIC_OTHER'
+        with self.assertRaisesRegex(ValueError, 'PatientID=mismatch'):
+            self.sim.compute_dose()
+        self.assertFalse(Path(self.sim.output_dir).exists())
+
+    def test_explicit_phantom_exception_records_diagnostics(self):
+        self.source.PatientID = 'SYNTHETIC_OTHER'
+        self.sim.allow_phantom_patient_id_mismatch = True
+        with self.assertLogs('flashmc.inputs', level='WARNING'):
+            result = self.sim.compute_dose()
+        self.assertNotIn('rt_dose', result.files)
+        self.assertTrue(result.files['dose_mhd'].is_file())
+        manifest = json.loads((result.output_dir/'run.json').read_text())
+        identity = manifest['dicom_identity_validation']
+        self.assertTrue(identity['allow_phantom_patient_id_mismatch'])
+        self.assertEqual(identity['status']['PatientID'], 'mismatch')
+        self.assertEqual(identity['status']['FrameOfReferenceUID'], 'match')
+        self.assertEqual(identity['status']['StudyInstanceUID'], 'match')
+        self.assertNotIn('SYNTHETIC_OTHER', json.dumps(identity))
+        case = json.loads((result.output_dir/'case.json').read_text())
+        self.assertTrue(case['input']['allow_phantom_patient_id_mismatch'])
+        self.assertFalse(case['output']['export_rt_dose'])
+
+    def test_phantom_exception_cannot_override_frame_or_study_mismatch(self):
+        self.sim.allow_phantom_patient_id_mismatch = True
+        for field in ('FrameOfReferenceUID', 'StudyInstanceUID'):
+            original = getattr(self.source, field)
+            try:
+                setattr(self.source, field, '1.2.999')
+                with self.assertRaisesRegex(ValueError, 'frame/study validation failed'):
+                    self.sim.compute_dose()
+            finally:
+                setattr(self.source, field, original)
+        self.assertFalse(Path(self.sim.output_dir).exists())
+
+    def test_phantom_exception_rejects_linked_rt_dose_on_mismatch(self):
+        self.sim.allow_phantom_patient_id_mismatch = True
+        self.sim.export_rt_dose = True
+        self.source.PatientID = 'SYNTHETIC_OTHER'
+        with self.assertLogs('flashmc.inputs', level='WARNING'):
+            with self.assertRaisesRegex(ValueError, 'Linked RT Dose export blocked'):
+                self.sim.compute_dose()
+        self.assertFalse(Path(self.sim.output_dir).exists())
+
+    def test_phantom_exception_json_and_prepare(self):
+        self.sim.allow_phantom_patient_id_mismatch = True
+        self.source.PatientID = ''
+        cfg = self.sim._case()
+        case = self.root/'phantom.json'
+        case.write_text(json.dumps(cfg))
+        with self.assertLogs('flashmc.inputs', level='WARNING'):
+            prepared = run_case(case, prepare_only=True)
+        manifest = json.loads((prepared/'run.json').read_text())
+        self.assertEqual(manifest['status'], 'prepared')
+        self.assertEqual(manifest['dicom_identity_validation']['status']['PatientID'],
+                         'missing in RT Ion Plan')
+
+    def test_phantom_exception_requires_boolean(self):
+        self.sim.allow_phantom_patient_id_mismatch = 'true'
+        with self.assertRaisesRegex(ValueError, 'must be Boolean'):
+            self.sim.compute_dose()
+        self.assertFalse(Path(self.sim.output_dir).exists())
 
     def test_invalid_settings_preserve_previous_configuration(self):
         self.sim.configure(primaries=10000)
