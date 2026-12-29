@@ -72,7 +72,11 @@ replacement, `materials_path` for a custom library, or
 
 On Windows, the wrapper launches OpenTPS's prepared `MCsquare_win.exe`
 directly (without CMD), including when the run directory is a mapped
-network drive or UNC path containing spaces. Native stdout/stderr is saved
+network drive or UNC path containing spaces. Immediately before direct
+execution, the five native input paths and output-directory path in
+`config.txt` are made relative to the run folder, because MCsquare's
+text parser splits paths at whitespace. The same prepared files are
+used; no beam or scoring parameters change. Native stdout/stderr is saved
 to `engine.log` in the run directory. Workstation policies still apply;
 network-drive execution must be authorized and tested on the target host.
 If a run fails, choose a fresh output directory for the next attempt.
