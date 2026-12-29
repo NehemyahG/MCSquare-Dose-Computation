@@ -115,6 +115,33 @@ First use `PREPARE_ONLY = True` in your local example to inspect the generated
 native inputs. After checking geometry, MU, BDL and calibration, set it back to
 False to simulate.
 
+### Troubleshooting: Unsupported accessory: LateralSpreadingDevices
+
+RayStation may export the X/Y PBS nozzle magnets as lateral spreading devices.
+For synthetic phantom research with a BDL independently confirmed to be
+commissioned for the exact machine/nozzle, add this keyword in your
+local `MCsquareSimulation(...)` call:
+
+```python
+allow_bdl_scanning_magnets=True,
+```
+
+For JSON use `"allow_bdl_scanning_magnets": true` inside `input`.
+The importer accepts only two devices with IDs MagnetX/MagnetY and type
+MAGNET, explicit initial IN settings, no nonzero material thickness and no
+changing declared geometry. It requires positive finite BDL SMX/SMY.
+MCsquare models the commissioned beam optics and planned spot positions;
+the magnets are not separately simulated as a magnetic field or material.
+The option is not proof that the selected BDL is commissioned correctly.
+A run records the matching-BDL attestation in `run.json`.
+Scatterers or other unsupported accessories remain rejected. Never use this
+option for an unknown nozzle configuration or clinical decisions. Validate
+off-axis spot profiles and absolute dose against reference measurements before
+using the calculated distributions in research.
+
+References: [RayStation v2025 DICOM conformance](https://www.raysearchlabs.com/contentassets/254bfaf16de54a99a2ece381d4022aae/rsl-d-rs-v2025-dcs-en-1.0-2025-04-10-raystation-v2025-dicom-conformance-statement.pdf);
+[MCsquare commissioning](https://www.openmcsquare.org/documentation_commissioning.html).
+
 ## 1. Put files into local folders
 
 ```text
