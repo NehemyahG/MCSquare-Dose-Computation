@@ -4,10 +4,15 @@ All beam transport and absolute dose normalization are delegated to OpenTPS.
 Private hooks below are intentionally confined to this file and target 3.0.1.
 """
 from pathlib import Path
+import logging
+import os
 import subprocess
+import sys
 from importlib.metadata import version, PackageNotFoundError
 import numpy as np
 from .geometry import Grid, Volume
+
+logger = logging.getLogger(__name__)
 
 
 def load_engine():
@@ -47,15 +52,43 @@ def make_calculator(base, run_dir, settings, executable=None):
             return cfg
 
         def _startMCsquare(self, opti=False):
-            # Default uses the platform-specific runner bundled with OpenTPS.
-            # For a user-supplied executable use the native config file directly.
-            if executable is None:
-                return super()._startMCsquare(opti=opti)
             if opti:
                 raise ValueError('Optimization is outside this package scope')
-            with (root/'engine.log').open('w', encoding='utf-8') as log:
-                subprocess.run([str(executable), 'config.txt'], cwd=root, stdout=log,
-                               stderr=subprocess.STDOUT, check=True)
+            # On Windows the upstream batch launcher runs through CMD, which
+            # rejects UNC working directories and can split paths with spaces.
+            # Start the same bundled executable directly after OpenTPS has
+            # prepared its normal native inputs. No drive remapping or copying
+            # simulation data to local storage is needed.
+            if executable is None and sys.platform != 'win32':
+                return super()._startMCsquare(opti=opti)
+            program = (root / 'MCsquare_win.exe' if executable is None
+                       else Path(executable).resolve())
+            config = root / 'config.txt'
+            materials = root / 'Materials'
+            if not program.is_file():
+                raise FileNotFoundError(f'MCsquare executable not found: {program}')
+            if not config.is_file():
+                raise FileNotFoundError(f'MCsquare configuration not found: {config}')
+            if not materials.is_dir():
+                raise FileNotFoundError(f'MCsquare materials directory not found: {materials}')
+            # Match the upstream environment variable; preserve all others.
+            env = os.environ.copy()
+            env['MCsquare_Materials_Dir'] = str(materials)
+            # The bundled Windows engine uses config.txt in its working
+            # directory by default. Preserve the explicit configuration
+            # argument previously used for a custom compatible executable.
+            args = [str(program)] if executable is None else [str(program), config.name]
+            log_path = root / 'engine.log'
+            logger.info('Starting MCsquare directly; native output: %s', log_path)
+            with log_path.open('w', encoding='utf-8') as log:
+                try:
+                    subprocess.run(args, executable=str(program), cwd=str(root),
+                                   env=env, shell=False, stdout=log,
+                                   stderr=subprocess.STDOUT, check=True)
+                except subprocess.CalledProcessError as exc:
+                    raise RuntimeError(
+                        f'MCsquare exited with code {exc.returncode}; see {log_path}'
+                    ) from exc
 
     calc = ResearchCalculator()
     calc.nbPrimaries = settings.primaries
