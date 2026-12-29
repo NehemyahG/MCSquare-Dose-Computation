@@ -70,6 +70,13 @@ class docstring and the commented example. For example, set
 replacement, `materials_path` for a custom library, or
 `executable_path` for a compatible external MCsquare executable.
 
+On Windows, the wrapper launches OpenTPS's prepared `MCsquare_win.exe`
+directly (without CMD), including when the run directory is a mapped
+network drive or UNC path containing spaces. Native stdout/stderr is saved
+to `engine.log` in the run directory. Workstation policies still apply;
+network-drive execution must be authorized and tested on the target host.
+If a run fails, choose a fresh output directory for the next attempt.
+
 For another run, change the input attributes (for example,
 `simulation.plan_path = "D:/Plans/AnotherPlan.dcm"`) and use a new output directory:
 
