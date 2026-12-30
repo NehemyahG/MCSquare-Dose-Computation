@@ -125,7 +125,93 @@ def validate_plan_identity(plan_header, ct_header, *,
     return status
 
 
-def plan_header(path, ct_header, *, allow_phantom_patient_id_mismatch=False):
+def validate_scanning_magnets(beam, *, allow_bdl_scanning_magnets=False):
+    """Recognize only a fixed RayStation MagnetX/MagnetY PBS nozzle pair.
+
+    MCsquare uses spot positions and the BDL's commissioned beam optics, not
+    an explicit magnetic field map. The caller must confirm the BDL corresponds
+    to this exact nozzle. Never allow a scatterer or variable magnet setup.
+    Return whether this beam contains the supported pair.
+    """
+    if not isinstance(allow_bdl_scanning_magnets, bool):
+        raise ValueError('allow_bdl_scanning_magnets must be Boolean')
+    devices = list(getattr(beam, 'LateralSpreadingDeviceSequence', []))
+    count = int(getattr(beam, 'NumberOfLateralSpreadingDevices', 0) or 0)
+    cps = list(getattr(beam, 'IonControlPointSequence', []))
+    if not count and not devices:
+        if any(getattr(cp, 'LateralSpreadingDeviceSettingsSequence', []) for cp in cps):
+            raise ValueError('Lateral spreading settings reference undeclared devices')
+        return False
+    if count != len(devices):
+        raise ValueError('Lateral spreading device count does not match its sequence')
+    ids = [str(getattr(d, 'LateralSpreadingDeviceID', '')).casefold() for d in devices]
+    types = [str(getattr(d, 'LateralSpreadingDeviceType', '')) for d in devices]
+    if count != 2 or set(ids) != {'magnetx', 'magnety'} or any(t != 'MAGNET' for t in types):
+        raise ValueError('Unsupported lateral spreading device: only the fixed MagnetX/MagnetY MAGNET pair is supported')
+    if not allow_bdl_scanning_magnets:
+        raise ValueError('MagnetX/MagnetY detected. For a verified synthetic phantom, confirm the '
+                         'BDL is commissioned for this exact PBS nozzle and set allow_bdl_scanning_magnets=True')
+    # Explicitly require the static, modulated proton geometry even when used standalone.
+    if (getattr(beam, 'RadiationType', ''), getattr(beam, 'ScanMode', ''),
+            getattr(beam, 'BeamType', '')) != ('PROTON', 'MODULATED', 'STATIC'):
+        raise ValueError('Scanning magnet exception requires static modulated proton PBS')
+    numbers = [int(d.LateralSpreadingDeviceNumber) for d in devices]
+    if len(set(numbers)) != 2 or not cps:
+        raise ValueError('Duplicate magnet device numbers or missing control points')
+    # DICOM requires initial settings and allows unchanged settings to inherit.
+    # RayStation exports IN for non-Sumitomo-wobbling settings; any other
+    # setting is rejected rather than interpreted as an equivalent BDL model.
+    distances = {}
+    for i, cp in enumerate(cps):
+        settings = list(getattr(cp, 'LateralSpreadingDeviceSettingsSequence', []))
+        refs = [int(item.ReferencedLateralSpreadingDeviceNumber) for item in settings]
+        if len(set(refs)) != len(refs) or any(ref not in numbers for ref in refs):
+            raise ValueError('Invalid lateral spreading device setting references')
+        if i == 0 and set(refs) != set(numbers):
+            raise ValueError('Both magnets require explicit initial control-point settings')
+        for ref, item in zip(refs, settings):
+            if str(getattr(item, 'LateralSpreadingDeviceSetting', '')) != 'IN':
+                raise ValueError('Unsupported scanning magnet setting: expected fixed IN')
+            wet = getattr(item, 'LateralSpreadingDeviceWaterEquivalentThickness', None)
+            if wet is not None and (not np.isfinite(float(wet)) or abs(float(wet)) > 1e-6):
+                raise ValueError('Nonzero magnet water-equivalent thickness cannot be modeled by this exception')
+            distance = getattr(item, 'IsocenterToLateralSpreadingDeviceDistance', None)
+            if distance is not None:
+                distance = float(distance)
+                if not np.isfinite(distance) or distance < 0:
+                    raise ValueError('Invalid scanning magnet distance')
+                if ref in distances and not np.isclose(distance, distances[ref], rtol=0, atol=1e-3):
+                    raise ValueError('Changing magnet geometry is not supported')
+                distances[ref] = distance
+    return True
+
+
+def scanning_magnet_model_record(beams, bdl, *, allow_bdl_scanning_magnets=False):
+    """Require a BDL with valid X/Y source distances for recognized magnets.
+
+    This checks model metadata, not actual commissioning or equality with the
+    mechanical distance to a magnet edge. Those are distinct quantities.
+    """
+    used = [int(beam.BeamNumber) for beam in beams if
+            validate_scanning_magnets(beam, allow_bdl_scanning_magnets=allow_bdl_scanning_magnets)]
+    if not used:
+        return None
+    try:
+        smx, smy = float(bdl.smx), float(bdl.smy)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError('Selected BDL must specify SMX and SMY virtual source distances') from exc
+    if not np.isfinite([smx, smy]).all() or min(smx, smy) <= 0:
+        raise ValueError('Selected BDL has invalid SMX/SMY virtual source distances')
+    logging.getLogger(__name__).warning(
+        'RESEARCH ONLY: fixed PBS MagnetX/MagnetY represented by selected BDL optics; '
+        'caller has confirmed exact machine/nozzle match. No explicit magnetic field transport. '
+        'Independently validate off-axis spot geometry and dose.')
+    return {'mode': 'fixed_MagnetX_MagnetY_via_BDL', 'user_confirmed_matching_bdl': True,
+            'beam_numbers': used, 'bdl_smx_mm': smx, 'bdl_smy_mm': smy}
+
+
+def plan_header(path, ct_header, *, allow_phantom_patient_id_mismatch=False,
+                allow_bdl_scanning_magnets=False):
     import pydicom
     ds = pydicom.dcmread(path, stop_before_pixels=True)
     if str(ds.SOPClassUID) != ION_UID:
@@ -150,12 +236,13 @@ def plan_header(path, ct_header, *, allow_phantom_patient_id_mismatch=False):
         if (b.RadiationType,b.ScanMode,b.BeamType,b.TreatmentDeliveryType,b.PrimaryDosimeterUnit)!=('PROTON','MODULATED','STATIC','TREATMENT','MU'):
             raise ValueError('Only static modulated PBS treatment beams in MU are supported')
         # Non-BDL accessories must never be silently ignored.
-        for name in ('Blocks','Compensators','Boli','Wedges','LateralSpreadingDevices','RangeModulators'):
+        for name in ('Blocks','Compensators','Boli','Wedges','RangeModulators'):
             if int(getattr(b,'NumberOf'+name,0) or 0):
                 raise ValueError(f'Unsupported accessory: {name}')
         for name in ('IonBlockSequence','IonRangeCompensatorSequence','ReferencedBolusSequence','IonWedgeSequence','GeneralAccessorySequence','ApplicatorSequence'):
             if getattr(b,name,[]):
                 raise ValueError(f'Unsupported accessory: {name}')
+        validate_scanning_magnets(b, allow_bdl_scanning_magnets=allow_bdl_scanning_magnets)
         rs = list(getattr(b,'RangeShifterSequence',[]))
         if len(rs)>1 or int(getattr(b,'NumberOfRangeShifters',0))!=len(rs) or any(r.RangeShifterType!='BINARY' for r in rs):
             raise ValueError('At most one binary BDL range shifter per beam is supported')

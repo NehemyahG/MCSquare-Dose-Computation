@@ -111,7 +111,8 @@ class TestClassAPI(unittest.TestCase):
             Path(path).write_bytes(b'MOCK ONLY - not actual DICOM')
 
         from flashmc.inputs import validate_plan_identity
-        def fake_plan_header(path, header, *, allow_phantom_patient_id_mismatch=False):
+        def fake_plan_header(path, header, *, allow_phantom_patient_id_mismatch=False,
+                             allow_bdl_scanning_magnets=False):
             validate_plan_identity(self.source, header,
                 allow_phantom_patient_id_mismatch=allow_phantom_patient_id_mismatch)
             return self.source, [], {}
@@ -297,6 +298,20 @@ class TestClassAPI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must be Boolean'):
             self.sim.compute_dose()
         self.assertFalse(Path(self.sim.output_dir).exists())
+
+    def test_scanning_magnet_opt_in_forwarded_and_recorded(self):
+        from test_scanning_magnets import magnet_beam
+        self.sim.allow_bdl_scanning_magnets = True
+        self.bdl.smx = 2000.
+        self.bdl.smy = 1800.
+        with patch('flashmc.simulation.plan_header', return_value=(self.source, [magnet_beam()], {})) as reader:
+            with self.assertLogs('flashmc.inputs', level='WARNING'):
+                result = self.sim.compute_dose()
+        self.assertTrue(reader.call_args.kwargs['allow_bdl_scanning_magnets'])
+        manifest = json.loads((result.output_dir/'run.json').read_text())
+        self.assertEqual(manifest['scanning_magnet_validation']['beam_numbers'], [1])
+        cfg = json.loads((result.output_dir/'case.json').read_text())
+        self.assertTrue(cfg['input']['allow_bdl_scanning_magnets'])
 
     def test_invalid_settings_preserve_previous_configuration(self):
         self.sim.configure(primaries=10000)

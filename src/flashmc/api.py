@@ -36,6 +36,9 @@ class MCsquareSimulation:
         allow_phantom_patient_id_mismatch: False by default. Only set True for
             a verified matching synthetic research phantom. FrameOfReferenceUID
             and StudyInstanceUID must still match; no DICOM inputs are modified.
+        allow_bdl_scanning_magnets: False by default. Enable only for synthetic
+            phantom research with a BDL commissioned for the exact PBS nozzle.
+            Recognizes fixed MagnetX/MagnetY; no explicit magnetic field transport.
         settings: Optional existing DoseSettings object.
 
     Relative paths are anchored to the working directory at construction.
@@ -48,7 +51,7 @@ class MCsquareSimulation:
                  ct_format='dicom', plan_format='dicom', ct_series_uid=None,
                  rtstruct_path=None, overwrite_outside_roi=None, materials_path=None,
                  executable_path=None, export_rt_dose=None, settings=None,
-                 allow_phantom_patient_id_mismatch=False):
+                 allow_phantom_patient_id_mismatch=False, allow_bdl_scanning_magnets=False):
         self._base = Path.cwd().resolve()
         self.ct_path = ct_path
         self.plan_path = plan_path
@@ -70,6 +73,9 @@ class MCsquareSimulation:
         if not isinstance(allow_phantom_patient_id_mismatch, bool):
             raise ValueError('allow_phantom_patient_id_mismatch must be Boolean')
         self.allow_phantom_patient_id_mismatch = allow_phantom_patient_id_mismatch
+        if not isinstance(allow_bdl_scanning_magnets, bool):
+            raise ValueError('allow_bdl_scanning_magnets must be Boolean')
+        self.allow_bdl_scanning_magnets = allow_bdl_scanning_magnets
         if settings is not None and not isinstance(settings, DoseSettings):
             raise TypeError('settings must be a DoseSettings object')
         self.settings = settings if settings is not None else DoseSettings()
@@ -106,6 +112,7 @@ class MCsquareSimulation:
                 'ct_format': self.ct_format,
                 'ct_series_uid': self.ct_series_uid,
                 'allow_phantom_patient_id_mismatch': self.allow_phantom_patient_id_mismatch,
+                'allow_bdl_scanning_magnets': self.allow_bdl_scanning_magnets,
                 'plan': self._path(self.plan_path),
                 'plan_format': self.plan_format,
                 'rtstruct': self._path(self.rtstruct_path),

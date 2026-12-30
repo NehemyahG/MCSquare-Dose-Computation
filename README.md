@@ -70,6 +70,17 @@ class docstring and the commented example. For example, set
 replacement, `materials_path` for a custom library, or
 `executable_path` for a compatible external MCsquare executable.
 
+On Windows, the wrapper launches OpenTPS's prepared `MCsquare_win.exe`
+directly (without CMD), including when the run directory is a mapped
+network drive or UNC path containing spaces. Immediately before direct
+execution, the five native input paths and output-directory path in
+`config.txt` are made relative to the run folder, because MCsquare's
+text parser splits paths at whitespace. The same prepared files are
+used; no beam or scoring parameters change. Native stdout/stderr is saved
+to `engine.log` in the run directory. Workstation policies still apply;
+network-drive execution must be authorized and tested on the target host.
+If a run fails, choose a fresh output directory for the next attempt.
+
 For another run, change the input attributes (for example,
 `simulation.plan_path = "D:/Plans/AnotherPlan.dcm"`) and use a new output directory:
 
@@ -114,6 +125,33 @@ identifiers. Do not use this exception for patients or clinical decisions.
 First use `PREPARE_ONLY = True` in your local example to inspect the generated
 native inputs. After checking geometry, MU, BDL and calibration, set it back to
 False to simulate.
+
+### Troubleshooting: Unsupported accessory: LateralSpreadingDevices
+
+RayStation may export the X/Y PBS nozzle magnets as lateral spreading devices.
+For synthetic phantom research with a BDL independently confirmed to be
+commissioned for the exact machine/nozzle, add this keyword in your
+local `MCsquareSimulation(...)` call:
+
+```python
+allow_bdl_scanning_magnets=True,
+```
+
+For JSON use `"allow_bdl_scanning_magnets": true` inside `input`.
+The importer accepts only two devices with IDs MagnetX/MagnetY and type
+MAGNET, explicit initial IN settings, no nonzero material thickness and no
+changing declared geometry. It requires positive finite BDL SMX/SMY.
+MCsquare models the commissioned beam optics and planned spot positions;
+the magnets are not separately simulated as a magnetic field or material.
+The option is not proof that the selected BDL is commissioned correctly.
+A run records the matching-BDL attestation in `run.json`.
+Scatterers or other unsupported accessories remain rejected. Never use this
+option for an unknown nozzle configuration or clinical decisions. Validate
+off-axis spot profiles and absolute dose against reference measurements before
+using the calculated distributions in research.
+
+References: [RayStation v2025 DICOM conformance](https://www.raysearchlabs.com/contentassets/254bfaf16de54a99a2ece381d4022aae/rsl-d-rs-v2025-dcs-en-1.0-2025-04-10-raystation-v2025-dicom-conformance-statement.pdf);
+[MCsquare commissioning](https://www.openmcsquare.org/documentation_commissioning.html).
 
 ## 1. Put files into local folders
 

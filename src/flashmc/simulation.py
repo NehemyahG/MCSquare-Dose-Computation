@@ -8,7 +8,7 @@ import numpy as np
 from .settings import DoseSettings, integer, number
 from .geometry import Grid, Volume, read_mhd, write_mhd
 from .backend import load_engine, make_calculator, image_grid, dose_volume, check_plan_model
-from .inputs import ct_headers, plan_header, match_imported_plan, load_roi, dicom_identity_status
+from .inputs import ct_headers, plan_header, match_imported_plan, load_roi, dicom_identity_status, scanning_magnet_model_record
 from .dicom_export import write_research_rt_dose
 from .outputs import ExportNames, validate_simulation_name
 
@@ -48,7 +48,7 @@ class DoseResult:
 def compute_objects(ct, plan, beam_model, calibration, *, output_dir, settings=None,
                     overwrite_outside_roi=None, executable=None, source_plan=None,
                     export_rt_dose=False, prepare_only=False, calculator_base=None,
-                    output_name=None, let_output_name=None, name=None, identity_validation=None):
+                    output_name=None, let_output_name=None, name=None, identity_validation=None, scanning_magnet_validation=None):
     """Compute an already-loaded OpenTPS CT/plan; convenient for geometry sweeps.
 
     The caller is responsible for matching CT, plan and machine if passing objects.
@@ -101,6 +101,8 @@ def compute_objects(ct, plan, beam_model, calibration, *, output_dir, settings=N
     if identity_validation is not None:
         # Record only tag-match states, never the actual PatientID.
         manifest['dicom_identity_validation'] = identity_validation
+    if scanning_magnet_validation is not None:
+        manifest['scanning_magnet_validation'] = scanning_magnet_validation
     _write_json(root/'run.json',manifest)
     try:
         if prepare_only:
@@ -213,15 +215,21 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     _keys(cfg,('name','input','beam_model','scanner','materials','simulation','output','engine_executable'),'case')
     inp=cfg['input']; out=cfg['output']; base=Path(base).resolve()
     _keys(inp,('ct','ct_format','ct_series_uid','plan','plan_format','rtstruct',
-               'overwrite_outside_roi','allow_phantom_patient_id_mismatch'),'input')
+               'overwrite_outside_roi','allow_phantom_patient_id_mismatch','allow_bdl_scanning_magnets'),'input')
     allow_phantom_mismatch = inp.get('allow_phantom_patient_id_mismatch', False)
     if not isinstance(allow_phantom_mismatch, bool):
         raise ValueError('allow_phantom_patient_id_mismatch must be Boolean')
     inp['allow_phantom_patient_id_mismatch'] = allow_phantom_mismatch
+    allow_magnets = inp.get('allow_bdl_scanning_magnets', False)
+    if not isinstance(allow_magnets, bool):
+        raise ValueError('allow_bdl_scanning_magnets must be Boolean')
+    inp['allow_bdl_scanning_magnets'] = allow_magnets
     ct_format=inp.get('ct_format','dicom')
     plan_format=inp.get('plan_format','dicom')
     if allow_phantom_mismatch and (ct_format != 'dicom' or plan_format != 'dicom'):
         raise ValueError('The synthetic phantom PatientID exception requires DICOM CT and RT Ion Plan')
+    if allow_magnets and (ct_format != 'dicom' or plan_format != 'dicom'):
+        raise ValueError('BDL scanning magnet option requires DICOM CT and RT Ion Plan')
     export=out.get('export_rt_dose', plan_format=='dicom' and not allow_phantom_mismatch)
     if not isinstance(export,bool):
         raise ValueError('export_rt_dose must be Boolean')
@@ -251,7 +259,7 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
     bdl=mc_io.readBDL(str(bdl_path),materialsPath=str(materials))
     calibration=read_scanner(str(scanner_path),materialsPath=str(materials))
     plan_path=_path(base,inp['plan'])
-    hdr=None; source_plan=None; roi=None; struct_path=None; identity_validation=None
+    hdr=None; source_plan=None; roi=None; struct_path=None; identity_validation=None; scanning_magnet_validation=None
     if ct_format=='dicom':
         ct_path=_path(base,inp['ct'],directory=True)
         files,hdr,grid=ct_headers(ct_path,inp.get('ct_series_uid'))
@@ -271,7 +279,10 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
         raise ValueError('ct_format must be dicom or mhd')
     if plan_format=='dicom':
         source_plan,beams,refs=plan_header(
-            plan_path, hdr, allow_phantom_patient_id_mismatch=allow_phantom_mismatch)
+            plan_path, hdr, allow_phantom_patient_id_mismatch=allow_phantom_mismatch,
+            allow_bdl_scanning_magnets=allow_magnets)
+        scanning_magnet_validation=scanning_magnet_model_record(
+            beams, bdl, allow_bdl_scanning_magnets=allow_magnets)
         status=dicom_identity_status(source_plan,hdr)
         identity_validation={'allow_phantom_patient_id_mismatch':allow_phantom_mismatch,
                              'status':status}
@@ -303,7 +314,8 @@ def _run_config(cfg, *, base, case_file=None, output_dir=None, output_name=None,
                            overwrite_outside_roi=roi,executable=exe,source_plan=source_plan,
                            export_rt_dose=export,prepare_only=prepare_only,calculator_base=backend,
                            output_name=out.get('output_name'),let_output_name=out.get('let_output_name'),
-                           name=cfg.get('name'),identity_validation=identity_validation)
+                           name=cfg.get('name'),identity_validation=identity_validation,
+                           scanning_magnet_validation=scanning_magnet_validation)
     # Save effective paths and options so the run can be reproduced later.
     # Absolute paths are intentional: case.json lives in a new directory.
     inp.update(ct=str(ct_path),plan=str(plan_path))
